@@ -18,7 +18,7 @@
 
 Fixed solar panels lose significant generation in the morning and late afternoon, while naive LDR trackers waste actuator power continuously chasing the sun even through cloudy periods.
 
-This project solves that **net-energy optimization problem** from first principles using **Reinforcement Learning (`Q-Learning`)** inside a custom **Gymnasium** environment—and bridges simulation to hardware by compiling the learned policy into a **50-byte C++ lookup table (`RL_POLICY[25][2]`)** ready for **ESP32 / Arduino**.
+This project solves that **net-energy optimization problem** from first principles using **Reinforcement Learning (`Q-Learning`)** inside a custom **Gymnasium** environment—and bridges simulation to hardware by compiling the learned policy into a **50-byte C++ lookup table** (`RL_POLICY[25][2]`) ready for **ESP32 / Arduino**.
 
 ---
 
@@ -37,67 +37,75 @@ flowchart LR
 
 ## Verified Benchmark Results (500 Simulated Days)
 
-All three controllers were evaluated on the **exact same 500 weather sequences** (`move_cost = 0.15`, `sunny = 100%`, `cloudy = 20%`) for a fair engineering comparison:
+All three controllers were evaluated on the **exact same 500 weather sequences** ($c_{\text{move}} = 0.15$, $I_{\text{sunny}} = 1.0$, $I_{\text{cloudy}} = 0.20$) for a fair engineering comparison:
 
 | Controller | Avg Net Energy / Day | Solar Generated | Motor Cost | Avg Moves / Day | vs. Fixed Panel |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| Fixed Panel (`90°`) | `5.23` | `5.23` | `0.00` | `0.0` | Baseline |
+| Fixed Panel ($90^\circ$) | `5.23` | `5.23` | `0.00` | `0.0` | Baseline |
 | Greedy LDR Tracker | `7.02` | `8.82` | `1.80` | `12.0` | `+34.2%` |
 | **RL Q-Learning Agent** | **`7.02`** | **`8.82`** | **`1.80`** | **`12.0`** | **`+34.2%`** |
 
+<div align="center">
+
 [solar_tracker_results.png]
 
-> **Key Engineering Finding:** Without any hardcoded `if/else` tracking rules, the Q-Learning agent discovered the optimal solar tracking policy purely from net-energy rewards, beating the fixed `90°` panel by **+34.2%**. Increasing `move_cost` (e.g., `0.35` for heavier actuators) pushes the RL agent to learn energy-saving pauses during cloudy hours.
+</div>
+
+> **Key Engineering Finding:** Without any hardcoded `if/else` tracking rules, the Q-Learning agent discovered the optimal solar tracking policy purely from net-energy rewards, beating the fixed $90^\circ$ panel by **+34.2%**. Increasing $c_{\text{move}}$ (e.g., to $0.35$ for heavier actuators) pushes the RL agent to learn energy-saving pauses during cloudy hours.
 
 ---
 
-## Control-Theory Insight: State Reduction
+## Mathematical Formulation
 
-A naive formulation storing absolute panel angle, sun angle, and weather produces:
+### 1. Control-Theory Insight: State Reduction
 
-```text
-13 panel angles × 13 sun angles × 2 weather states = 338 states
-```
+A naive formulation storing absolute panel angle, sun angle, and weather yields:
 
-Because solar output depends only on the **angular alignment error** (just like the error signal $e(t)$ in a PID controller), the state space collapses to:
+$$\vert{}\mathcal{S}_{\text{naive}}\vert{} = 13 \times 13 \times 2 = 338 \text{ states}$$
 
-```text
-error_idx = (panel_idx - sun_idx) + 12    →  0..24  (25 states)
-weather   = 0 (Sunny) | 1 (Cloudy)        →  2 states
-Total     = 25 × 2 = 50 states  (7× smaller, faster convergence)
-```
+Because solar irradiance depends only on the **angular alignment error**—identical to the error signal $e(t)$ in a PID controller—the state space collapses cleanly to:
+
+$$e = i_{\text{panel}} - i_{\text{sun}} \in \{-12, \dots, 12\}$$
+
+$$i_{\text{error}} = e + 12 \in \{0, \dots, 24\}, \qquad w \in \{0\text{ (Sunny)},\ 1\text{ (Cloudy)}\}$$
+
+$$\vert{}\mathcal{S}\vert{} = 25 \times 2 = 50 \text{ states} \quad (\approx 7\times \text{ smaller, faster convergence})$$
+
+### 2. Physics & Reward Function
+
+The panel operates across $13$ discrete angles ($\theta_{\text{panel}} \in \{0^\circ, 15^\circ, \dots, 180^\circ\}$) with mechanical limit clamping ($0^\circ \le \theta_{\text{panel}} \le 180^\circ$):
+
+$$r_t = E_{\text{solar}} - E_{\text{motor}}$$
+
+$$E_{\text{solar}} = I_{\text{sun}}(w_t) \cdot \max\!\bigl(0,\ \cos(\theta_{\text{panel}} - \theta_{\text{sun}})\bigr)$$
+
+$$E_{\text{motor}} = \begin{cases} c_{\text{move}}, & \text{if panel actually moved} \\ 0, & \text{otherwise} \end{cases}$$
+
+Weather transitions follow a two-state Markov chain ($P(\text{S} \to \text{C}) = 0.18$, $P(\text{C} \to \text{S}) = 0.25$) so clouds occur in continuous, realistic intervals.
+
+### 3. Q-Learning Update Rule
+
+At each step $t$, the agent updates its Q-table of shape $(25 \times 2 \times 3)$ using:
+
+$$Q(s_t, a_t) \leftarrow (1 - \alpha)\,Q(s_t, a_t) + \alpha \Bigl[ r_t + \gamma \max_{a'} Q(s_{t+1}, a') \Bigr]$$
 
 ---
 
-## Physics & Reward Model
+## Training Configuration
 
-The panel moves between `13` discrete positions (`0°` to `180°` in `15°` steps) with mechanical limit clamping (`0° ≤ θ ≤ 180°`).
-
-```text
-net_energy   = solar_energy - motor_energy
-solar_energy = irradiance × max(0, cos(panel_angle - sun_angle))
-motor_energy = move_cost  (only when the panel actually moves)
-```
-
-Weather transitions follow a realistic two-state Markov chain so clouds occur in continuous intervals rather than random flickering.
-
----
-
-## Q-Learning Configuration
-
-| Parameter | Value | Purpose |
-| :--- | :---: | :--- |
-| Episodes | `20,000` | Full policy convergence |
-| Discount factor (`γ`) | `0.95` | Balances current vs. future energy |
-| Exploration (`ε`) | `1.0 → 0.05` (`×0.9997`) | Explore early, exploit later |
-| Learning rate (`α`) | `0.20 → 0.02` (linear decay) | Fast start, stable convergence |
-| Q-table shape | `(25, 2, 3)` | 150 total entries |
+| Parameter | Symbol | Value | Purpose |
+| :--- | :---: | :---: | :--- |
+| Episodes | $N$ | `20,000` | Full policy convergence |
+| Discount factor | $\gamma$ | `0.95` | Balances immediate vs. future energy |
+| Exploration rate | $\varepsilon$ | $1.0 \to 0.05$ ($\times 0.9997$) | Explore early, exploit later |
+| Learning rate | $\alpha$ | $0.20 \to 0.02$ | Fast start, stable convergence |
+| Action space | $\mathcal{A}$ | $\{0, 1, 2\}$ | Left ($-15^\circ$), Stay ($0^\circ$), Right ($+15^\circ$) |
 
 ---
 
 ## Embedded Deployment Ready (`esp32_rl_policy.h`)
 
-The trained Q-table is stripped down to a `const uint8_t RL_POLICY[25][2]` lookup table (**50 bytes**). On an **ESP32 / Arduino**, real-time control executes in a single array lookup with zero neural network overhead:
+The trained Q-table is compiled into a compact `const uint8_t RL_POLICY[25][2]` lookup table (**50 bytes**). On an **ESP32 / Arduino**, real-time inference runs in a single array lookup with zero neural network overhead:
 
 ```cpp
 // Actions: 0 = Move Left (-15°), 1 = Stay (0°), 2 = Move Right (+15°)
@@ -144,14 +152,18 @@ smart_solar_tracker_RL/
 
 Completed **Reinforcement Learning with Gymnasium in Python** on **DataCamp** (4 hours — December 26, 2026 | Certificate `#51531607`).
 
+<div align="center">
+
 [certificate.jpg]
+
+</div>
 
 ---
 
 ## Roadmap
 
 - [x] Custom `SmartSolarTrackerEnv` with cosine irradiance & Markov clouds
-- [x] Error-based state reduction (`338 → 50` states)
+- [x] Error-based state reduction ($338 \to 50$ states)
 - [x] Tabular Q-Learning benchmarked against Fixed & Greedy LDR baselines
 - [x] C++ header export (`esp32_rl_policy.h`)
 - [ ] Hardware integration: ESP32 + dual LDR sensors + servo + small solar panel
@@ -159,7 +171,16 @@ Completed **Reinforcement Learning with Gymnasium in Python** on **DataCamp** (4
 
 ---
 
-## Author
+<div align="center">
+
+## Author & Connect
 
 **Mohamed Salah Al Dien Mohamed** — Mechatronics Engineering Student
-- GitHub: [@M7md-salah](https://github.com/M7md-salah)
+
+[[https://img.shields.io/badge/LinkedIn-Connect-0A66C2?logo=linkedin&logoColor=white]](https://www.linkedin.com/in/mohamed-salah-aldein-556441262)
+[[https://img.shields.io/badge/GitHub-M7md--salah-181717?logo=github&logoColor=white]](https://github.com/M7md-salah)
+
+- LinkedIn: [https://www.linkedin.com/in/mohamed-salah-aldein-556441262](https://www.linkedin.com/in/mohamed-salah-aldein-556441262)
+- GitHub: [https://github.com/M7md-salah](https://github.com/M7md-salah)
+
+</div>
