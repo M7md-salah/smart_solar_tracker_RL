@@ -150,7 +150,7 @@ This project was completed as part of the DataCamp course **Reinforcement Learni
 
 **Mohamed Salah Al Dien Mohamed**
 
-- LinkedIn: [https://www.linkedin.com/in/mohamed-salah-aldein-556441262](https://www.linkedin.com/in/mohamed-salah-aldein-556441262)
+- LinkedIn: https://www.linkedin.com/in/mohamed-salah-al-dien-556441262/
 - GitHub: [https://github.com/M7md-salah](https://github.com/M7md-salah)
 
 ## 🔭 Possible next steps
